@@ -4418,47 +4418,27 @@ class="w-full py-3.5 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blu
         return svgContent;
     }
 
+    function svgToBlobUrl(svgString) {
+        const blob = new Blob([svgString], { type: 'image/svg+xml' });
+        return URL.createObjectURL(blob);
+    }
+
     function svgToBase64(svgString) {
         const encoded = btoa(unescape(encodeURIComponent(svgString)));
         return 'data:image/svg+xml;base64,' + encoded;
     }
 
-    // Rasterize SVG -> PNG data URL (required for reliable PWA install on Chrome/Edge/Safari)
-    function svgToPngDataUrl(svgString, size) {
-        return new Promise(function(resolve) {
-            try {
-                const img = new Image();
-                img.crossOrigin = 'anonymous';
-                img.onload = function() {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = size; canvas.height = size;
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, size, size);
-                    try { resolve(canvas.toDataURL('image/png')); }
-                    catch(e) { resolve(svgToBase64(svgString)); }
-                };
-                img.onerror = function() { resolve(svgToBase64(svgString)); };
-                img.src = svgToBase64(svgString);
-            } catch(e) { resolve(svgToBase64(svgString)); }
-        });
-    }
-
-    async function setupPWAManifest() {
-        const iconSvg512 = generateAppIcon(512);
-        const iconSvg192 = generateAppIcon(192);
-
-        // Rasterize to PNG (required for reliable installability)
-        const iconPng192 = await svgToPngDataUrl(iconSvg192, 192);
-        const iconPng512 = await svgToPngDataUrl(iconSvg512, 512);
-        const applePng180 = await svgToPngDataUrl(iconSvg512, 180);
+    function setupPWAManifest() {
+        const iconSvg = generateAppIcon(512);
+        const iconBase64 = svgToBase64(iconSvg);
+        const iconBlobUrl192 = svgToBlobUrl(generateAppIcon(192));
+        const iconBlobUrl512 = svgToBlobUrl(generateAppIcon(512));
 
         const manifest = {
             name: 'MeetEx',
             short_name: 'MeetEx',
             description: 'MeetEx - منصة تداول رقمية متكاملة',
-            start_url: location.pathname + location.search,
-            scope: location.pathname.replace(/[^/]*$/, ''),
-            id: 'meetex-pwa',
+            start_url: '.',
             display: 'standalone',
             orientation: 'portrait',
             background_color: '#0b0f19',
@@ -4466,40 +4446,78 @@ class="w-full py-3.5 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blu
             lang: 'ar',
             dir: 'rtl',
             categories: ['finance', 'business'],
-            icons: [
-                { src: iconPng192, sizes: '192x192', type: 'image/png', purpose: 'any' },
-                { src: iconPng512, sizes: '512x512', type: 'image/png', purpose: 'any' },
-                { src: iconPng192, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-                { src: iconPng512, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
-            ]
+            icons: [{
+                src: iconBlobUrl192,
+                sizes: '192x192',
+                type: 'image/svg+xml',
+                purpose: 'any maskable'
+            }, {
+                src: iconBlobUrl512,
+                sizes: '512x512',
+                type: 'image/svg+xml',
+                purpose: 'any maskable'
+            }],
+            shortcuts: [{
+                name: 'إيداع - MeetEx',
+                short_name: 'إيداع',
+                description: 'إيداع عملات رقمية في MeetEx',
+                url: '?action=deposit',
+                icons: [{ src: iconBlobUrl192, sizes: '192x192' }]
+            }, {
+                name: 'مزامنة - MeetEx',
+                short_name: 'مزامنة',
+                description: 'مزامنة الصفقات في MeetEx',
+                url: '?action=sync',
+                icons: [{ src: iconBlobUrl192, sizes: '192x192' }]
+            }]
         };
 
-        // Use a data: URL for the manifest — works without server and survives reloads
-        const manifestUrl = 'data:application/manifest+json;charset=utf-8,' +
-            encodeURIComponent(JSON.stringify(manifest));
+        const manifestBlob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+        const manifestUrl = URL.createObjectURL(manifestBlob);
         const manifestLink = document.getElementById('manifest-link');
         manifestLink.href = manifestUrl;
 
         const appleIconLink = document.getElementById('apple-touch-icon');
         const appleIconPrecomposed = document.getElementById('apple-touch-icon-precomposed');
-        appleIconLink.href = applePng180;
-        appleIconPrecomposed.href = applePng180;
+        appleIconLink.href = iconBase64;
+        appleIconPrecomposed.href = iconBase64;
 
-        window._pwaIconUrls = { icon192: iconPng192, icon512: iconPng512, manifestUrl: manifestUrl };
+        window._pwaIconBlobUrls = { icon192: iconBlobUrl192, icon512: iconBlobUrl512, manifestUrl: manifestUrl };
     }
 
     function registerServiceWorker() {
-        // Service Workers MUST be loaded from a real same-origin URL (http/https).
-        // Browsers reject blob: and data: URLs for SW scripts, which used to break installation.
-        // We register an external sw.js (deploy it next to index.html on the same origin).
         if (!('serviceWorker' in navigator)) return;
-        if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
 
-        window.addEventListener('load', function() {
-            navigator.serviceWorker.register('sw.js', { scope: './' })
-                .then(function(reg) { window._swRegistration = reg; })
-                .catch(function(err) { console.warn('SW registration failed:', err); });
+        const swCode = `
+        const CACHE_NAME = 'meetex-trading-v5';
+        const urlsToCache = ['/', '?standalone=1'];
+        self.addEventListener('install', function(event) {
+          event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
+            return cache.addAll(urlsToCache).catch(function(){});
+          }));
+          self.skipWaiting();
         });
+        self.addEventListener('activate', function(event) {
+          event.waitUntil(caches.keys().then(function(keys) {
+            return Promise.all(keys.filter(k=>k!==CACHE_NAME).map(k=>caches.delete(k)));
+          }));
+          self.clients.claim();
+        });
+        self.addEventListener('fetch', function(event) {
+          if(event.request.method!=='GET') return;
+          event.respondWith(caches.match(event.request).then(function(r){
+            return r||fetch(event.request).then(function(fr){
+              if(fr&&fr.status===200){var rc=fr.clone();caches.open(CACHE_NAME).then(function(c){c.put(event.request,rc);});}
+              return fr;
+            });
+          }).catch(function(){return caches.match(event.request);}));
+        });`;
+
+        const swBlob = new Blob([swCode], { type: 'application/javascript' });
+        const swUrl = URL.createObjectURL(swBlob);
+        navigator.serviceWorker.register(swUrl, { scope: '/' })
+            .then(reg => { window._swRegistration = reg; })
+            .catch(() => {});
     }
 
     function updatePWAInstallBar() {
@@ -4882,7 +4900,8 @@ class="w-full py-3.5 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blu
     }
 
     function initPWA() {
-        setupPWAManifest().finally(function(){ registerServiceWorker(); });
+        setupPWAManifest();
+        registerServiceWorker();
         setupInstallPrompt();
 
         if (window.matchMedia('(display-mode: standalone)').matches) {
